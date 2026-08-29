@@ -1,0 +1,29 @@
+# Telegram AI + Codex Bot
+
+This project runs a server-only Telegram bot that:
+
+- answers general questions with an AI model;
+- enriches messages containing an EVM token address with Codex token data;
+- keeps a short in-memory conversation history per chat;
+- uses long polling, so no public webhook URL is required.
+
+## Secrets
+
+Add these to Replit Secrets:
+
+- `TELEGRAM_BOT_TOKEN` — a newly rotated token from BotFather;
+- `CODEX_API_KEY` — the key from the Codex dashboard;
+- `OPENAI_API_KEY` — the key for the general AI responses.
+
+Optional:
+
+- `OPENAI_MODEL` — defaults to `gpt-4o-mini`;
+- `CODEX_DEFAULT_NETWORK_ID` — defaults to Ethereum mainnet (`1`).
+
+Start it with:
+
+```bash
+npm start
+```
+
+In Telegram, send `/start`, then ask a question. Include a `0x` token address to attach Codex data to the AI response.
