@@ -1,0 +1,80 @@
+import logging
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
+
+# Enable logging
+logging.basicConfig(
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    level=logging.INFO)
+
+# Bot token
+BOT_TOKEN = "7636998125:AAGWGFfE6hUBM9tdi8XqXOOCAnZBfQ7gprw"
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Send a message when the command /start is issued."""
+    welcome_message = """👋 Welcome to the Multi-service Bot!
+
+We're thrilled to help you skyrocket your token's visibility and performance across top platforms! 🚀📈
+
+✨ Supported Platforms:
+🎯 DexScreener – Boost trending status, visibility, and trading volume
+🎯 Pump.fun – Supercharge your Solana token with tailored boosts
+
+💡 Whether you're launching or scaling, we've got the tools to make your project stand out.
+
+👇 Choose a service below to get started and watch the hype build up!"""
+
+    # Create inline keyboard with the three service buttons
+    keyboard = [[
+        InlineKeyboardButton("🎯 Dexscreener boost",
+                             callback_data='dexscreener_boost')
+    ], [
+        InlineKeyboardButton("🚀 Pumpfun boost", callback_data='pumpfun_boost')
+    ],
+                [
+                    InlineKeyboardButton("📈 Dexscreener update",
+                                         callback_data='dexscreener_update')
+                ]]
+
+    reply_markup = InlineKeyboardMarkup(keyboard)
+
+    await update.message.reply_text(welcome_message, reply_markup=reply_markup)
+
+
+async def button_callback(update: Update,
+                          context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle button clicks."""
+    query = update.callback_query
+    await query.answer()
+
+    if query.data == 'dexscreener_boost':
+        await query.edit_message_text(
+            "🎯 Dexscreener Boost Service Selected!\n\nThis service will help boost your token's visibility and trading volume on DexScreener."
+        )
+    elif query.data == 'pumpfun_boost':
+        await query.edit_message_text(
+            "🚀 Pumpfun Boost Service Selected!\n\nThis service will supercharge your Solana token with tailored boosts on Pump.fun."
+        )
+    elif query.data == 'dexscreener_update':
+        await query.edit_message_text(
+            "📈 Dexscreener Update Service Selected!\n\nThis service will help you update and optimize your token information on DexScreener."
+        )
+
+
+def main() -> None:
+    """Start the bot."""
+    # Create the Application
+    application = Application.builder().token(BOT_TOKEN).build()
+
+    # Register handlers
+    application.add_handler(CommandHandler("start", start))
+    application.add_handler(CallbackQueryHandler(button_callback))
+
+    # Run the bot until the user presses Ctrl-C
+    print("Bot is starting...")
+    application.run_polling(allowed_updates=Update.ALL_TYPES)
+
+
+if __name__ == '__main__':
+    main()
