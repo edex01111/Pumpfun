@@ -18,6 +18,7 @@ if (missing.length > 0) {
 
 const telegramToken = process.env.TELEGRAM_BOT_TOKEN;
 const telegramApi = `https://api.telegram.org/bot${telegramToken}`;
+const adminChatId = process.env.ADMIN_CHAT_ID?.trim() || null;
 const codex = process.env.CODEX_API_KEY ? new Codex(process.env.CODEX_API_KEY) : null;
 const defaultNetworkId = Number(process.env.CODEX_DEFAULT_NETWORK_ID || 1);
 const paymentAddresses = {
@@ -56,6 +57,26 @@ async function sendMessage(chatId, text) {
       disable_web_page_preview: true,
     });
   }
+}
+
+async function notifyAdmin(text) {
+  if (!adminChatId) return;
+  try {
+    await telegram("sendMessage", {
+      chat_id: adminChatId,
+      text: `Admin notification\n\n${text}`,
+      disable_web_page_preview: true,
+    });
+  } catch (error) {
+    logError("Admin notification", error);
+  }
+}
+
+function userLabel(message) {
+  const user = message.from;
+  const name = [user?.first_name, user?.last_name].filter(Boolean).join(" ");
+  const username = user?.username ? `@${user.username}` : "no username";
+  return `${name || "Unknown user"} (${username}, chat ${message.chat.id})`;
 }
 
 function historyFor(chatId) {
@@ -155,7 +176,9 @@ async function askAI(chatId, userText, codexContext) {
   return payload.choices?.[0]?.message?.content?.trim() || "I couldn't generate a response.";
 }
 
-async function handleText(chatId, text) {
+async function handleText(message) {
+  const chatId = message.chat.id;
+  const text = message.text;
   const normalized = text.trim();
   if (!normalized) return;
 
@@ -164,6 +187,9 @@ async function handleText(chatId, text) {
       chatId,
       "Hi! I can answer general questions and look up crypto tokens when you include a token address.\n\nTry /help for examples.",
     );
+    if (!isAdminChat(chatId)) {
+      await notifyAdmin(`New user started the bot: ${userLabel(message)}`);
+    }
     return;
   }
 
@@ -189,6 +215,9 @@ async function handleText(chatId, text) {
         `EVM (Ethereum-compatible networks):\n${paymentAddresses.evm}\n\n` +
         "Verify the network and address before sending. This bot only displays the addresses; it does not automatically verify payments.",
     );
+    if (!isAdminChat(chatId)) {
+      await notifyAdmin(`Payment addresses requested by ${userLabel(message)}`);
+    }
     return;
   }
 
@@ -215,8 +244,15 @@ async function handleText(chatId, text) {
     await sendMessage(chatId, answer);
   } catch (error) {
     logError("AI response", error);
+    if (!isAdminChat(chatId)) {
+      await notifyAdmin(`Bot response error for ${userLabel(message)}\n${error.message}`);
+    }
     await sendMessage(chatId, "I’m temporarily unable to answer. Please try again in a moment.");
   }
+}
+
+function isAdminChat(chatId) {
+  return Boolean(adminChatId && String(chatId) === adminChatId);
 }
 
 async function poll() {
@@ -232,7 +268,7 @@ async function poll() {
         offset = update.update_id + 1;
         const message = update.message;
         if (!message?.chat?.id || !message.text || message.from?.is_bot) continue;
-        await handleText(message.chat.id, message.text);
+        await handleText(message);
       }
     } catch (error) {
       logError("Telegram polling", error);
@@ -245,6 +281,7 @@ async function main() {
   await telegram("deleteWebhook", { drop_pending_updates: false });
   const bot = await telegram("getMe");
   console.log(`Telegram bot connected: @${bot.username}`);
+  console.log(`Admin notifications: ${adminChatId ? "enabled" : "disabled"}`);
   console.log("Listening for messages...");
   await poll();
 }

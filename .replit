@@ -25,3 +25,8 @@ args = "npm start"
 
 [workflows.workflow.metadata]
 outputType = "console"
+
+[userenv]
+
+[userenv.shared]
+ADMIN_CHAT_ID = "8136245720"

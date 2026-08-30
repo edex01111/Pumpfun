@@ -13,6 +13,7 @@ This project runs a server-only Telegram bot that:
 Add these to Replit Secrets:
 
 - `TELEGRAM_BOT_TOKEN` — a newly rotated token from BotFather;
+- `ADMIN_CHAT_ID` — the numeric Telegram chat ID for admin notifications;
 - `CODEX_API_KEY` — the key from the Codex dashboard;
 - `OPENAI_API_KEY` — the key for the general AI responses.
 
@@ -30,3 +31,5 @@ npm start
 In Telegram, send `/start`, then ask a question. Include a `0x` token address to attach Codex data to the AI response.
 
 Send `/pay` to display the configured crypto payment addresses. The current flow is display-only; it does not verify transactions or grant access.
+
+When configured, the admin receives notifications for new users, payment-address requests, and bot response errors.
