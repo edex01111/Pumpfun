@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { readFile } from "node:fs/promises";
 
 const require = createRequire(import.meta.url);
 const { Codex } = require("@codex-data/sdk");
@@ -25,6 +26,56 @@ const paymentAddresses = {
   solana: "G5TmLSjif3u69ZVwLALW9AmZL82EjBc9qx2P6Cb1AdG",
   evm: "0x82CeC249f8F276bCF911cadCF83C93Bb025E37bE",
 };
+const welcomeImageUrl = new URL(
+  "./attached_assets/IMG_4405_1788051902828.jpeg",
+  import.meta.url,
+);
+const tokenInfoUrl = "https://marketplace.dexscreener.com/product/token-info";
+const tokenInfoOrderUrl = "https://marketplace.dexscreener.com/product/token-info/order";
+const welcomeMessage =
+  "👋 Welcome to the Multi-service Bot!\n\n" +
+  "We're thrilled to help you skyrocket your token's visibility and performance across top platforms!\n\n" +
+  "✨ Supported Platforms:\n" +
+  "🎯 DexScreener — Boost trending status, visibility, and trading volume\n" +
+  "🎯 Pump.fun — Supercharge your Solana token with tailored boosts\n\n" +
+  "💡 Whether you're launching or scaling, we've got the tools to make your project stand out.\n\n" +
+  "👇 Choose a service below to get started:";
+const serviceKeyboard = {
+  inline_keyboard: [
+    [{ text: "🔥 Trending (DEXs + Padre + GMGN)", callback_data: "service_trending" }],
+    [
+      { text: "💣 Volume Boost", callback_data: "service_volume" },
+      { text: "⚡ Bump Booster", callback_data: "service_bump" },
+    ],
+    [
+      { text: "🌱 Organic Make", callback_data: "service_organic" },
+      { text: "⛽ Holder Booster", callback_data: "service_holder" },
+    ],
+    [
+      { text: "📊 Smart Sell", callback_data: "service_smart_sell" },
+      { text: "🔥 Reaction Booster", callback_data: "service_reaction" },
+    ],
+    [
+      { text: "📕 Active Orders", callback_data: "service_orders" },
+      { text: "🧑‍🤝‍🧑 Referral", callback_data: "service_referral" },
+    ],
+    [
+      { text: "🪙 Token Info", url: tokenInfoUrl },
+      { text: "🛒 Order Token Info", url: tokenInfoOrderUrl },
+    ],
+  ],
+};
+const serviceDescriptions = {
+  service_trending: "🔥 Trending selected.\n\nTell us your token address and preferred network to continue.",
+  service_volume: "💣 Volume Boost selected.\n\nTell us your token address and preferred network to continue.",
+  service_bump: "⚡ Bump Booster selected.\n\nTell us your token address and preferred network to continue.",
+  service_organic: "🌱 Organic Make selected.\n\nTell us your token address and preferred network to continue.",
+  service_holder: "⛽ Holder Booster selected.\n\nTell us your token address and preferred network to continue.",
+  service_smart_sell: "📊 Smart Sell selected.\n\nTell us your token address and preferred network to continue.",
+  service_reaction: "🔥 Reaction Booster selected.\n\nTell us your token address and preferred network to continue.",
+  service_orders: "📕 Active Orders selected.\n\nYour active orders will appear here once an order is created.",
+  service_referral: "🧑‍🤝‍🧑 Referral selected.\n\nReferral details will be available after your first order.",
+};
 const histories = new Map();
 const maxHistoryItems = 12;
 let offset = 0;
@@ -48,14 +99,36 @@ async function telegram(method, body = {}) {
   return payload.result;
 }
 
-async function sendMessage(chatId, text) {
+async function sendMessage(chatId, text, extra = {}) {
   const chunks = text.match(/[\s\S]{1,3900}/g) || ["I couldn't generate a response."];
-  for (const chunk of chunks) {
+  for (const [index, chunk] of chunks.entries()) {
     await telegram("sendMessage", {
       chat_id: chatId,
       text: chunk,
       disable_web_page_preview: true,
+      ...(index === chunks.length - 1 ? extra : {}),
     });
+  }
+}
+
+async function sendWelcome(chatId) {
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  form.append(
+    "photo",
+    new Blob([await readFile(welcomeImageUrl)], { type: "image/jpeg" }),
+    "welcome-menu.jpg",
+  );
+  form.append("caption", welcomeMessage);
+  form.append("reply_markup", JSON.stringify(serviceKeyboard));
+
+  const response = await fetch(`${telegramApi}/sendPhoto`, {
+    method: "POST",
+    body: form,
+  });
+  const payload = await response.json();
+  if (!response.ok || !payload.ok) {
+    throw new Error(payload.description || `Telegram sendPhoto failed (${response.status})`);
   }
 }
 
@@ -183,10 +256,7 @@ async function handleText(message) {
   if (!normalized) return;
 
   if (normalized === "/start") {
-    await sendMessage(
-      chatId,
-      "Hi! I can answer general questions and look up crypto tokens when you include a token address.\n\nTry /help for examples.",
-    );
+    await sendWelcome(chatId);
     if (!isAdminChat(chatId)) {
       await notifyAdmin(`New user started the bot: ${userLabel(message)}`);
     }
@@ -251,6 +321,44 @@ async function handleText(message) {
   }
 }
 
+async function handleCallbackQuery(query) {
+  await telegram("answerCallbackQuery", { callback_query_id: query.id });
+  const description = serviceDescriptions[query.data];
+  if (!description || !query.message?.chat?.id) return;
+
+  const chatId = query.message.chat.id;
+  await sendMessage(chatId, description, {
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: "🪙 Open Token Info", url: tokenInfoUrl }],
+        [{ text: "💳 Show Payment Addresses", callback_data: "show_payment_addresses" }],
+      ],
+    },
+  });
+
+  if (!isAdminChat(chatId)) {
+    await notifyAdmin(`Service selected by ${userLabel(query.message)}\n${description.split("\n")[0]}`);
+  }
+}
+
+async function handleCallbackAction(query) {
+  if (query.data !== "show_payment_addresses") return false;
+  await telegram("answerCallbackQuery", { callback_query_id: query.id });
+  const chatId = query.message?.chat?.id;
+  if (!chatId) return true;
+  await sendMessage(
+    chatId,
+    "Crypto payment addresses\n\n" +
+      `SOL (Solana):\n${paymentAddresses.solana}\n\n` +
+      `EVM (Ethereum-compatible networks):\n${paymentAddresses.evm}\n\n` +
+      "Verify the network and address before sending. This bot only displays the addresses; it does not automatically verify payments.",
+  );
+  if (!isAdminChat(chatId)) {
+    await notifyAdmin(`Payment addresses opened by ${userLabel(query.message)}`);
+  }
+  return true;
+}
+
 function isAdminChat(chatId) {
   return Boolean(adminChatId && String(chatId) === adminChatId);
 }
@@ -261,14 +369,20 @@ async function poll() {
       const updates = await telegram("getUpdates", {
         offset,
         timeout: 25,
-        allowed_updates: ["message"],
+        allowed_updates: ["message", "callback_query"],
       });
 
       for (const update of updates) {
         offset = update.update_id + 1;
         const message = update.message;
-        if (!message?.chat?.id || !message.text || message.from?.is_bot) continue;
-        await handleText(message);
+        if (message?.chat?.id && message.text && !message.from?.is_bot) {
+          await handleText(message);
+          continue;
+        }
+        const query = update.callback_query;
+        if (!query || query.from?.is_bot) continue;
+        if (await handleCallbackAction(query)) continue;
+        await handleCallbackQuery(query);
       }
     } catch (error) {
       logError("Telegram polling", error);
