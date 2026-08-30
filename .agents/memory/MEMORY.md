@@ -1,0 +1,1 @@
+- [Codex SDK module loading](codex-sdk-module-loading.md) — use the SDK’s CommonJS entry point in this Node runtime; its ESM entry has a directory-import failure.

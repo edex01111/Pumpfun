@@ -1,6 +1,9 @@
-import { Codex } from "@codex-data/sdk";
+import { createRequire } from "node:module";
 
-const requiredSecrets = ["TELEGRAM_BOT_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY"];
+const require = createRequire(import.meta.url);
+const { Codex } = require("@codex-data/sdk");
+
+const requiredSecrets = ["TELEGRAM_BOT_TOKEN"];
 
 function missingSecrets() {
   return requiredSecrets.filter((name) => !process.env[name]);
@@ -15,7 +18,7 @@ if (missing.length > 0) {
 
 const telegramToken = process.env.TELEGRAM_BOT_TOKEN;
 const telegramApi = `https://api.telegram.org/bot${telegramToken}`;
-const codex = new Codex(process.env.CODEX_API_KEY);
+const codex = process.env.CODEX_API_KEY ? new Codex(process.env.CODEX_API_KEY) : null;
 const defaultNetworkId = Number(process.env.CODEX_DEFAULT_NETWORK_ID || 1);
 const histories = new Map();
 const maxHistoryItems = 12;
@@ -87,6 +90,7 @@ function formatUsd(value) {
 }
 
 async function fetchCodexContext(text) {
+  if (!codex) return null;
   const address = addressFromText(text);
   if (!address) return null;
 
@@ -109,6 +113,9 @@ async function fetchCodexContext(text) {
 }
 
 async function askAI(chatId, userText, codexContext) {
+  if (!process.env.OPENAI_API_KEY) {
+    throw new Error("OPENAI_API_KEY is not configured");
+  }
   const history = historyFor(chatId);
   const context = codexContext
     ? `\n\nVerified crypto-data context from Codex:\n${codexContext}`
