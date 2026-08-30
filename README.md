@@ -4,6 +4,7 @@ This project runs a server-only Telegram bot that:
 
 - answers general questions with an AI model;
 - enriches messages containing an EVM token address with Codex token data;
+- exposes `/pay`, `/payment`, and `/wallet` commands with the configured SOL and EVM payment addresses;
 - keeps a short in-memory conversation history per chat;
 - uses long polling, so no public webhook URL is required.
 
@@ -27,3 +28,5 @@ npm start
 ```
 
 In Telegram, send `/start`, then ask a question. Include a `0x` token address to attach Codex data to the AI response.
+
+Send `/pay` to display the configured crypto payment addresses. The current flow is display-only; it does not verify transactions or grant access.

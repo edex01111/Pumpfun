@@ -20,6 +20,10 @@ const telegramToken = process.env.TELEGRAM_BOT_TOKEN;
 const telegramApi = `https://api.telegram.org/bot${telegramToken}`;
 const codex = process.env.CODEX_API_KEY ? new Codex(process.env.CODEX_API_KEY) : null;
 const defaultNetworkId = Number(process.env.CODEX_DEFAULT_NETWORK_ID || 1);
+const paymentAddresses = {
+  solana: "G5TmLSjif3u69ZVwLALW9AmZL82EjBc9qx2P6Cb1AdG",
+  evm: "0x82CeC249f8F276bCF911cadCF83C93Bb025E37bE",
+};
 const histories = new Map();
 const maxHistoryItems = 12;
 let offset = 0;
@@ -170,7 +174,20 @@ async function handleText(chatId, text) {
         "Examples:\n" +
         "• What is impermanent loss?\n" +
         "• What is the current price of 0x... on Base?\n\n" +
-        "Commands: /reset clears this chat's short conversation history.",
+        "Commands:\n" +
+        "• /pay shows the available crypto payment addresses\n" +
+        "• /reset clears this chat's short conversation history",
+    );
+    return;
+  }
+
+  if (normalized === "/pay" || normalized === "/payment" || normalized === "/wallet") {
+    await sendMessage(
+      chatId,
+      "Crypto payment addresses\n\n" +
+        `SOL (Solana):\n${paymentAddresses.solana}\n\n` +
+        `EVM (Ethereum-compatible networks):\n${paymentAddresses.evm}\n\n` +
+        "Verify the network and address before sending. This bot only displays the addresses; it does not automatically verify payments.",
     );
     return;
   }

@@ -1,1 +1,2 @@
 - [Codex SDK module loading](codex-sdk-module-loading.md) — use the SDK’s CommonJS entry point in this Node runtime; its ESM entry has a directory-import failure.
+- [Crypto payment display](crypto-payment-display.md) — wallet addresses are display-only until price, network verification, and access rules are explicitly defined.
