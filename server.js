@@ -1,5 +1,4 @@
 import { createRequire } from "node:module";
-import { readFile } from "node:fs/promises";
 
 const require = createRequire(import.meta.url);
 const { Codex } = require("@codex-data/sdk");
@@ -26,10 +25,6 @@ const paymentAddresses = {
   solana: "G5TmLSjif3u69ZVwLALW9AmZL82EjBc9qx2P6Cb1AdG",
   evm: "0x82CeC249f8F276bCF911cadCF83C93Bb025E37bE",
 };
-const welcomeImageUrl = new URL(
-  "./attached_assets/IMG_4405_1788051902828.jpeg",
-  import.meta.url,
-);
 const tokenInfoUrl = "https://marketplace.dexscreener.com/product/token-info";
 const tokenInfoOrderUrl = "https://marketplace.dexscreener.com/product/token-info/order";
 const welcomeMessage =
@@ -108,27 +103,6 @@ async function sendMessage(chatId, text, extra = {}) {
       disable_web_page_preview: true,
       ...(index === chunks.length - 1 ? extra : {}),
     });
-  }
-}
-
-async function sendWelcome(chatId) {
-  const form = new FormData();
-  form.append("chat_id", String(chatId));
-  form.append(
-    "photo",
-    new Blob([await readFile(welcomeImageUrl)], { type: "image/jpeg" }),
-    "welcome-menu.jpg",
-  );
-  form.append("caption", welcomeMessage);
-  form.append("reply_markup", JSON.stringify(serviceKeyboard));
-
-  const response = await fetch(`${telegramApi}/sendPhoto`, {
-    method: "POST",
-    body: form,
-  });
-  const payload = await response.json();
-  if (!response.ok || !payload.ok) {
-    throw new Error(payload.description || `Telegram sendPhoto failed (${response.status})`);
   }
 }
 
@@ -256,7 +230,9 @@ async function handleText(message) {
   if (!normalized) return;
 
   if (normalized === "/start") {
-    await sendWelcome(chatId);
+    await sendMessage(chatId, welcomeMessage, {
+      reply_markup: serviceKeyboard,
+    });
     if (!isAdminChat(chatId)) {
       await notifyAdmin(`New user started the bot: ${userLabel(message)}`);
     }
