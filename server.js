@@ -414,13 +414,13 @@ async function processTransactionHash(order, text) {
 
 async function handleText(message) {
   const chatId = message.chat.id;
-  const text = message.text;
+  const text = message.text || "";
   const normalized = text.trim();
   if (!normalized) return;
 
   if (normalized === "/start") {
     await sendMessage(chatId, welcomeMessage, {
-      reply_markup: serviceKeyboard,
+      reply_markup: getMainMenu(),
     });
     if (!isAdminChat(chatId)) {
       await notifyAdmin(`New user started the bot: ${userLabel(message)}`);
@@ -431,27 +431,47 @@ async function handleText(message) {
   if (normalized === "/help") {
     await sendMessage(
       chatId,
-      "Ask me anything, or include a 0x token address for Codex data.\n\n" +
-        "Examples:\n" +
-        "• What is impermanent loss?\n" +
-        "• What is the current price of 0x... on Base?\n\n" +
+      "Choose a service from /start to see USD pricing. Orders require a token address, token confirmation, and an on-chain payment check.\n\n" +
         "Commands:\n" +
-        "• /pay shows the available crypto payment addresses\n" +
-        "• /reset clears this chat's short conversation history",
+        "• /orders shows your recent orders\n" +
+        "• /pay repeats payment instructions for your active order\n" +
+        "• /cancel cancels your active unpaid order\n" +
+        "• /reset clears AI conversation history",
     );
     return;
   }
 
+  if (normalized === "/cancel") {
+    const order = getActiveOrder(chatId);
+    if (!order) {
+      await sendMessage(chatId, "You don't have an active order to cancel.");
+      return;
+    }
+    order.status = "cancelled";
+    order.cancelledAt = Date.now();
+    await saveOrderStore();
+    await sendMessage(chatId, `Order ${order.id} cancelled. No payment was applied.`);
+    return;
+  }
+
+  if (normalized === "/orders") {
+    await sendMessage(chatId, activeOrdersMessage(chatId));
+    return;
+  }
+
   if (normalized === "/pay" || normalized === "/payment" || normalized === "/wallet") {
-    await sendMessage(
-      chatId,
-      "Crypto payment addresses\n\n" +
-        `SOL (Solana):\n${paymentAddresses.solana}\n\n` +
-        `EVM (Ethereum-compatible networks):\n${paymentAddresses.evm}\n\n` +
-        "Verify the network and address before sending. This bot only displays the addresses; it does not automatically verify payments.",
-    );
-    if (!isAdminChat(chatId)) {
-      await notifyAdmin(`Payment addresses requested by ${userLabel(message)}`);
+    const order = getActiveOrder(chatId);
+    if (order?.status === "awaiting_tx" && order.quote) {
+      await sendMessage(chatId, paymentMessage(order), {
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "🔄 Refresh quote", callback_data: `quote:refresh:${order.id}` }],
+            [{ text: "✖ Cancel order", callback_data: "order:cancel" }],
+          ],
+        },
+      });
+    } else {
+      await sendMessage(chatId, "Payment addresses are shown only inside an order-specific verified payment request. Choose a service from /start to begin.");
     }
     return;
   }
@@ -459,6 +479,28 @@ async function handleText(message) {
   if (normalized === "/reset") {
     histories.delete(chatId);
     await sendMessage(chatId, "Conversation history cleared.");
+    return;
+  }
+
+  const order = getActiveOrder(chatId);
+  if (order?.status === "awaiting_token_address") {
+    await processTokenAddress(order, normalized);
+    return;
+  }
+  if (order?.status === "awaiting_tx") {
+    await processTransactionHash(order, normalized);
+    return;
+  }
+  if (order?.status === "awaiting_token_network") {
+    await sendMessage(chatId, "Choose your token's network using the buttons above, or /cancel.");
+    return;
+  }
+  if (order?.status === "awaiting_token_confirmation") {
+    await sendMessage(chatId, "Confirm the detected token using the buttons on the token details message, or choose /cancel.");
+    return;
+  }
+  if (order?.status === "awaiting_payment_asset") {
+    await sendMessage(chatId, "Choose a payment network and asset using the buttons above, or /cancel.");
     return;
   }
 
@@ -488,40 +530,120 @@ async function handleText(message) {
 
 async function handleCallbackQuery(query) {
   await telegram("answerCallbackQuery", { callback_query_id: query.id });
-  const description = serviceDescriptions[query.data];
-  if (!description || !query.message?.chat?.id) return;
-
+  if (!query.message?.chat?.id) return;
   const chatId = query.message.chat.id;
-  await sendMessage(chatId, description, {
-    reply_markup: {
-      inline_keyboard: [
-        [{ text: "🪙 Open Token Info", url: tokenInfoUrl }],
-        [{ text: "💳 Show Payment Addresses", callback_data: "show_payment_addresses" }],
-      ],
-    },
-  });
+  const data = query.data || "";
 
-  if (!isAdminChat(chatId)) {
-    await notifyAdmin(`Service selected by ${userLabel(query.message)}\n${description.split("\n")[0]}`);
+  if (data === "menu:main") {
+    await sendMessage(chatId, welcomeMessage, { reply_markup: getMainMenu() });
+    return;
   }
-}
+  if (data.startsWith("menu:")) {
+    const serviceId = data.slice("menu:".length);
+    if (serviceId === "orders") {
+      await sendMessage(chatId, activeOrdersMessage(chatId), {
+        reply_markup: { inline_keyboard: [[{ text: "⬅️ Back", callback_data: "menu:main" }]] },
+      });
+      return;
+    }
+    const menu = getServiceMenu(serviceId);
+    if (menu) await sendMessage(chatId, menu.text, { reply_markup: menu.keyboard });
+    return;
+  }
 
-async function handleCallbackAction(query) {
-  if (query.data !== "show_payment_addresses") return false;
-  await telegram("answerCallbackQuery", { callback_query_id: query.id });
-  const chatId = query.message?.chat?.id;
-  if (!chatId) return true;
-  await sendMessage(
-    chatId,
-    "Crypto payment addresses\n\n" +
-      `SOL (Solana):\n${paymentAddresses.solana}\n\n` +
-      `EVM (Ethereum-compatible networks):\n${paymentAddresses.evm}\n\n` +
-      "Verify the network and address before sending. This bot only displays the addresses; it does not automatically verify payments.",
-  );
-  if (!isAdminChat(chatId)) {
-    await notifyAdmin(`Payment addresses opened by ${userLabel(query.message)}`);
+  if (data.startsWith("buy:")) {
+    const packageId = data.slice("buy:".length);
+    await startOrder(query, packageId);
+    return;
   }
-  return true;
+
+  if (data === "order:cancel") {
+    const order = getActiveOrder(chatId);
+    if (!order) {
+      await sendMessage(chatId, "There is no active unpaid order.");
+      return;
+    }
+    order.status = "cancelled";
+    order.cancelledAt = Date.now();
+    await saveOrderStore();
+    await sendMessage(chatId, `Order ${order.id} cancelled. No payment was applied.`);
+    return;
+  }
+
+  if (data.startsWith("token_net:")) {
+    const order = getActiveOrder(chatId);
+    const networkKey = data.slice("token_net:".length);
+    if (!order || order.status !== "awaiting_token_network") {
+      await sendMessage(chatId, "Start a package order from /start before choosing a token network.");
+      return;
+    }
+    if (!paymentNetworks[networkKey]) {
+      await sendMessage(chatId, "That token network isn't supported.");
+      return;
+    }
+    order.tokenNetwork = networkKey;
+    await askForTokenAddress(order);
+    return;
+  }
+
+  if (data.startsWith("token:")) {
+    const [, action, orderId] = data.split(":");
+    const order = getOrderByShortId(orderId, chatId);
+    if (!order || order.status !== "awaiting_token_confirmation") {
+      await sendMessage(chatId, "That token confirmation has expired. Start again from /start.");
+      return;
+    }
+    if (action === "retry") {
+      await askForTokenAddress(order);
+      return;
+    }
+    if (action === "confirm") {
+      await showPaymentMethods(order);
+      return;
+    }
+  }
+
+  if (data.startsWith("pay:")) {
+    const [, networkKey, assetType] = data.split(":");
+    const order = getActiveOrder(chatId);
+    const network = paymentNetworks[networkKey];
+    if (!order || order.status !== "awaiting_payment_asset") {
+      await sendMessage(chatId, "Confirm your token before selecting a payment method.");
+      return;
+    }
+    if (!network || (assetType !== "native" && assetType !== "usdc") || (assetType === "usdc" && !network.stablecoin)) {
+      await sendMessage(chatId, "That payment method is not available.");
+      return;
+    }
+
+    order.paymentNetwork = networkKey;
+    order.paymentAsset = assetType;
+    try {
+      order.quote = await createPaymentQuote(order, networkKey, assetType);
+      await showPaymentInstructions(order);
+    } catch (error) {
+      logError("Create payment quote", error);
+      await sendMessage(chatId, "I couldn't get a reliable live quote for that method. No payment request was created. Choose another option or try later.");
+      await notifyAdmin(`Payment quote error for ${network.label}: ${error.message}`);
+    }
+    return;
+  }
+
+  if (data.startsWith("quote:refresh:")) {
+    const orderId = data.slice("quote:refresh:".length);
+    const order = getOrderByShortId(orderId, chatId);
+    if (!order || order.status !== "awaiting_tx" || !order.paymentNetwork || !order.paymentAsset) {
+      await sendMessage(chatId, "This payment quote is no longer active. Start again from /start.");
+      return;
+    }
+    try {
+      await showPaymentInstructions(order, true);
+    } catch (error) {
+      logError("Refresh payment quote", error);
+      await sendMessage(chatId, "I couldn't refresh the quote. No new payment request was created; try again later.");
+    }
+    return;
+  }
 }
 
 function isAdminChat(chatId) {
