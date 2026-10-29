@@ -17,11 +17,12 @@ args = "Telegram bot"
 
 [[workflows.workflow]]
 name = "Telegram bot"
+mode = "parallel"
 author = "agent"
 
 [[workflows.workflow.tasks]]
-task = "shell.exec"
-args = "npm start"
+task = "workflow.run"
+args = ""
 
 [workflows.workflow.metadata]
 outputType = "console"
