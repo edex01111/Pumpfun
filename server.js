@@ -1,4 +1,26 @@
 import { createRequire } from "node:module";
+import { randomUUID } from "node:crypto";
+import { formatUsd as formatPriceUsd, getMainMenu, getServiceMenu, packages } from "./catalog.js";
+import {
+  createPaymentQuote,
+  getPaymentMethodsKeyboard,
+  paymentNetworks,
+  verifyOrderPayment,
+} from "./payment-verification.js";
+import {
+  getActiveOrder,
+  getOrderByShortId,
+  loadOrderStore,
+  orderStore,
+  saveOrderStore,
+} from "./order-store.js";
+import {
+  formatTokenDetails,
+  getPaymentNetworkName,
+  getTokenNetworkOptions,
+  lookupToken,
+  validateTokenAddress,
+} from "./token-lookup.js";
 
 const require = createRequire(import.meta.url);
 const { Codex } = require("@codex-data/sdk");
@@ -21,10 +43,6 @@ const telegramApi = `https://api.telegram.org/bot${telegramToken}`;
 const adminChatId = process.env.ADMIN_CHAT_ID?.trim() || null;
 const codex = process.env.CODEX_API_KEY ? new Codex(process.env.CODEX_API_KEY) : null;
 const defaultNetworkId = Number(process.env.CODEX_DEFAULT_NETWORK_ID || 1);
-const paymentAddresses = {
-  solana: "G5TmLSjif3u69ZVwLALW9AmZL82EjBc9qx2P6Cb1AdG",
-  evm: "0x82CeC249f8F276bCF911cadCF83C93Bb025E37bE",
-};
 const tokenInfoUrl = "https://marketplace.dexscreener.com/product/token-info";
 const tokenInfoOrderUrl = "https://marketplace.dexscreener.com/product/token-info/order";
 const welcomeMessage =
@@ -35,42 +53,6 @@ const welcomeMessage =
   "🎯 Pump.fun — Supercharge your Solana token with tailored boosts\n\n" +
   "💡 Whether you're launching or scaling, we've got the tools to make your project stand out.\n\n" +
   "👇 Choose a service below to get started:";
-const serviceKeyboard = {
-  inline_keyboard: [
-    [{ text: "🔥 Trending (DEXs + Padre + GMGN)", callback_data: "service_trending" }],
-    [
-      { text: "💣 Volume Boost", callback_data: "service_volume" },
-      { text: "⚡ Bump Booster", callback_data: "service_bump" },
-    ],
-    [
-      { text: "🌱 Organic Make", callback_data: "service_organic" },
-      { text: "⛽ Holder Booster", callback_data: "service_holder" },
-    ],
-    [
-      { text: "📊 Smart Sell", callback_data: "service_smart_sell" },
-      { text: "🔥 Reaction Booster", callback_data: "service_reaction" },
-    ],
-    [
-      { text: "📕 Active Orders", callback_data: "service_orders" },
-      { text: "🧑‍🤝‍🧑 Referral", callback_data: "service_referral" },
-    ],
-    [
-      { text: "🪙 Token Info", url: tokenInfoUrl },
-      { text: "🛒 Order Token Info", url: tokenInfoOrderUrl },
-    ],
-  ],
-};
-const serviceDescriptions = {
-  service_trending: "🔥 Trending selected.\n\nTell us your token address and preferred network to continue.",
-  service_volume: "💣 Volume Boost selected.\n\nTell us your token address and preferred network to continue.",
-  service_bump: "⚡ Bump Booster selected.\n\nTell us your token address and preferred network to continue.",
-  service_organic: "🌱 Organic Make selected.\n\nTell us your token address and preferred network to continue.",
-  service_holder: "⛽ Holder Booster selected.\n\nTell us your token address and preferred network to continue.",
-  service_smart_sell: "📊 Smart Sell selected.\n\nTell us your token address and preferred network to continue.",
-  service_reaction: "🔥 Reaction Booster selected.\n\nTell us your token address and preferred network to continue.",
-  service_orders: "📕 Active Orders selected.\n\nYour active orders will appear here once an order is created.",
-  service_referral: "🧑‍🤝‍🧑 Referral selected.\n\nReferral details will be available after your first order.",
-};
 const histories = new Map();
 const maxHistoryItems = 12;
 let offset = 0;
@@ -221,6 +203,213 @@ async function askAI(chatId, userText, codexContext) {
     throw new Error(payload.error?.message || `AI request failed (${response.status})`);
   }
   return payload.choices?.[0]?.message?.content?.trim() || "I couldn't generate a response.";
+}
+
+function newOrderId() {
+  return randomUUID().slice(0, 8).toUpperCase();
+}
+
+function paymentMessage(order) {
+  const network = paymentNetworks[order.quote.networkKey];
+  const expiry = new Date(order.quote.expiresAt).toISOString().replace("T", " ").slice(0, 16) + " UTC";
+  const assetAddress =
+    order.quote.assetType === "usdc"
+      ? `\nUSDC contract/mint: ${network.stablecoin.address}`
+      : "";
+  return (
+    `Order ${order.id} — payment request\n\n` +
+    `Service: ${order.packageTitle}\n` +
+    `Token: ${order.token.name} (${order.token.symbol})\n` +
+    `Token address: ${order.token.address}\n` +
+    `Price: ${formatPriceUsd(order.priceUsd)} USD\n` +
+    `Pay exactly: ${order.quote.amount} ${order.quote.symbol}\n` +
+    `Network: ${network.label}\n` +
+    `Send to: ${network.recipient}` +
+    assetAddress +
+    `\n\nQuote expires: ${expiry}\n` +
+    "After sending, reply with the transaction hash (EVM) or signature (Solana). " +
+    "The bot verifies the network, destination, asset, amount, and confirmations before marking the order paid."
+  );
+}
+
+function activeOrdersMessage(chatId) {
+  const recent = [...orderStore.orders.values()]
+    .filter((order) => String(order.chatId) === String(chatId))
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, 10);
+  if (recent.length === 0) return "You don't have any orders yet.";
+  return (
+    "Your recent orders\n\n" +
+    recent
+      .map((order) => {
+        const tokenName = order.token ? `${order.token.name} (${order.token.symbol})` : "Token not submitted";
+        return `${order.id} · ${order.packageTitle} · ${formatPriceUsd(order.priceUsd)} USD\n${tokenName} · ${order.status.replaceAll("_", " ")}`;
+      })
+      .join("\n\n")
+  );
+}
+
+async function startOrder(query, packageId) {
+  const product = packages[packageId];
+  const chatId = query.message.chat.id;
+  if (!product) {
+    await sendMessage(chatId, "That package is unavailable. Use /start to choose a service.");
+    return;
+  }
+
+  const current = getActiveOrder(chatId);
+  if (current) {
+    current.status = "cancelled";
+    current.cancelledAt = Date.now();
+  }
+
+  const order = {
+    id: newOrderId(),
+    chatId,
+    userId: query.from.id,
+    userLabel: userLabel({ from: query.from, chat: { id: chatId } }),
+    packageId: product.id,
+    packageTitle: product.title,
+    serviceId: product.serviceId,
+    priceUsd: product.priceUsd,
+    createdAt: Date.now(),
+    status: "awaiting_token_network",
+  };
+  orderStore.orders.set(order.id, order);
+  await saveOrderStore();
+  await sendMessage(
+    chatId,
+    `Order ${order.id}: ${order.packageTitle} — ${formatPriceUsd(order.priceUsd)} USD\n\nChoose the network where your token is listed.`,
+    { reply_markup: getTokenNetworkOptions() },
+  );
+  if (!isAdminChat(chatId)) {
+    await notifyAdmin(`New order started\n${order.userLabel}\n${order.id}: ${order.packageTitle} — ${formatPriceUsd(order.priceUsd)} USD`);
+  }
+}
+
+async function askForTokenAddress(order) {
+  order.status = "awaiting_token_address";
+  await saveOrderStore();
+  await sendMessage(
+    order.chatId,
+    `Send the token contract/mint address on ${getPaymentNetworkName(order.tokenNetwork)}.\n\nI'll look it up on DEX Screener and show the detected token details for you to confirm.`,
+    { reply_markup: { inline_keyboard: [[{ text: "✖ Cancel order", callback_data: "order:cancel" }]] } },
+  );
+}
+
+async function showPaymentInstructions(order, refresh = false) {
+  if (refresh) {
+    order.quote = await createPaymentQuote(order, order.paymentNetwork, order.paymentAsset);
+  }
+  order.status = "awaiting_tx";
+  await saveOrderStore();
+  await sendMessage(order.chatId, paymentMessage(order), {
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: "🔄 Refresh quote", callback_data: `quote:refresh:${order.id}` }],
+        [{ text: "✖ Cancel order", callback_data: "order:cancel" }],
+      ],
+    },
+  });
+}
+
+async function showPaymentMethods(order) {
+  order.status = "awaiting_payment_asset";
+  await saveOrderStore();
+  await sendMessage(
+    order.chatId,
+    `Token confirmed: ${order.token.name} (${order.token.symbol})\n` +
+      `Service: ${order.packageTitle} — ${formatPriceUsd(order.priceUsd)} USD\n\n` +
+      "Choose how you want to pay. Native-coin amounts use a live USD quote.",
+    { reply_markup: getPaymentMethodsKeyboard() },
+  );
+}
+
+async function processTokenAddress(order, text) {
+  const candidates = text.trim().split(/\s+/);
+  const address = candidates.find((candidate) => validateTokenAddress(candidate, order.tokenNetwork));
+  if (!address) {
+    await sendMessage(
+      order.chatId,
+      `That doesn't look like a valid ${getPaymentNetworkName(order.tokenNetwork)} token address. Send the contract/mint address again.`,
+    );
+    return;
+  }
+
+  await telegram("sendChatAction", { chat_id: order.chatId, action: "typing" });
+  try {
+    const token = await lookupToken(address, order.tokenNetwork);
+    order.token = token;
+    order.status = "awaiting_token_confirmation";
+    await saveOrderStore();
+    await sendMessage(
+      order.chatId,
+      `${formatTokenDetails(token)}\n\nIs this the correct token? Confirm before continuing to payment.`,
+      {
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: "✅ Confirm token", callback_data: `token:confirm:${order.id}` },
+              { text: "🔄 Enter another", callback_data: `token:retry:${order.id}` },
+            ],
+            [{ text: "✖ Cancel order", callback_data: "order:cancel" }],
+          ],
+        },
+      },
+    );
+  } catch (error) {
+    logError("Token lookup", error);
+    await sendMessage(order.chatId, `${error.message}\n\nSend the address again or /cancel.`);
+  }
+}
+
+async function processTransactionHash(order, text) {
+  order.submittedTx = text.trim();
+  await sendMessage(order.chatId, "Checking the transaction on-chain…");
+  try {
+    const result = await verifyOrderPayment(order, orderStore.usedTransactions);
+    if (result.status === "paid") {
+      orderStore.usedTransactions.add(result.reference);
+      order.status = "paid";
+      order.paidAt = Date.now();
+      order.paymentReference = result.reference;
+      await saveOrderStore();
+      await sendMessage(
+        order.chatId,
+        `Payment verified for order ${order.id}.\n\n` +
+          `${order.packageTitle} for ${order.token.name} (${order.token.symbol}) is now marked paid. ` +
+          "The admin has been notified for fulfillment.",
+      );
+      await notifyAdmin(
+        `Payment verified\n${order.userLabel}\nOrder ${order.id}: ${order.packageTitle} — ${formatPriceUsd(order.priceUsd)} USD\n` +
+          `Token: ${order.token.name} (${order.token.symbol})\nTransaction: ${text.trim()}`,
+      );
+      return;
+    }
+
+    if (result.status === "pending") {
+      await sendMessage(order.chatId, `${result.message}\n\nSend the same transaction hash again to recheck.`);
+      return;
+    }
+
+    await sendMessage(
+      order.chatId,
+      `${result.message}\n\nNo payment was applied to this order. Check the network, address, amount, and quote expiry.`,
+    );
+    if (result.status === "expired") {
+      await notifyAdmin(`Expired payment submitted for order ${order.id}\n${order.userLabel}\n${text.trim()}`);
+    }
+  } catch (error) {
+    logError("Payment verification", error);
+    await sendMessage(
+      order.chatId,
+      "The chain verifier is temporarily unavailable. No payment was marked paid. Try the same transaction hash again later.",
+    );
+    await notifyAdmin(`Payment verification error for order ${order.id}\n${error.message}`);
+  } finally {
+    delete order.submittedTx;
+    await saveOrderStore();
+  }
 }
 
 async function handleText(message) {
