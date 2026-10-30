@@ -1,3 +1,4 @@
 - [Codex SDK module loading](codex-sdk-module-loading.md) — use the SDK’s CommonJS entry point in this Node runtime; its ESM entry has a directory-import failure.
-- [Crypto payment display](crypto-payment-display.md) — wallet addresses are display-only until price, network verification, and access rules are explicitly defined.
+- [Crypto payment verification](crypto-payment-display.md) — mark orders paid only after order-bound on-chain checks confirm asset, destination, amount, quote window, finality, and unique transaction.
 - [Admin notifications](admin-notifications.md) — notify the configured admin for starts, payment-address requests, and response errors, but never for admin messages.
+- [Wallet sign-in](wallet-sign-in.md) — never collect wallet secrets; verify ownership with a one-time, origin-bound message signature tied to the Telegram user.

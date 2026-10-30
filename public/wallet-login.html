@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <title>Connect your Solana wallet</title>
+    <link rel="stylesheet" href="/wallet-login.css">
+    <script src="/wallet-login.js" defer></script>
+  </head>
+  <body>
+    <main class="card">
+      <p class="eyebrow">MULTI-SERVICE BOT</p>
+      <h1>Connect your wallet</h1>
+      <p class="intro">Verify ownership of a Solana wallet to link it to your Telegram account. This does not sign you into Pump.fun.</p>
+
+      <div class="safety">
+        <strong>Signature only. No transaction.</strong>
+        <p>Your wallet stays in your wallet app. This page never asks for a seed phrase, private key, token approval, or spending permission.</p>
+      </div>
+
+      <button id="connect-button" type="button">Connect Solana wallet</button>
+      <p id="status" class="status" role="status" aria-live="polite">Waiting for a sign-in link from Telegram.</p>
+      <p id="wallet" class="wallet" hidden></p>
+      <a id="return-link" class="return-link" href="https://t.me/" hidden>Return to Telegram</a>
+      <p class="footnote">Use a compatible browser wallet that supports Solana message signing. Never approve a transaction to sign in.</p>
+    </main>
+  </body>
+</html>

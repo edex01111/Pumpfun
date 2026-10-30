@@ -256,7 +256,7 @@ async function verifyEvm(order, network) {
     }
   }
 
-  return { status: "paid", reference: `${networkKey}:${txHash.toLowerCase()}` };
+  return { status: "paid", reference: `${order.quote.networkKey}:${txHash.toLowerCase()}` };
 }
 
 function tokenBalanceMap(entries, mint) {

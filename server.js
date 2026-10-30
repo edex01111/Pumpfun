@@ -1,5 +1,7 @@
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
 import { formatUsd as formatPriceUsd, getMainMenu, getServiceMenu, packages } from "./catalog.js";
 import {
   createPaymentQuote,
@@ -21,6 +23,19 @@ import {
   lookupToken,
   validateTokenAddress,
 } from "./token-lookup.js";
+import {
+  createWalletLoginLink,
+  issueWalletChallenge,
+  verifyWalletChallenge,
+} from "./wallet-auth.js";
+import { looksLikeWalletSecretMessage } from "./wallet-safety.js";
+import {
+  getWalletForUser,
+  linkWalletToUser,
+  loadWalletUsers,
+  saveWalletUsers,
+  unlinkWalletFromUser,
+} from "./wallet-store.js";
 
 const require = createRequire(import.meta.url);
 const { Codex } = require("@codex-data/sdk");
@@ -43,8 +58,6 @@ const telegramApi = `https://api.telegram.org/bot${telegramToken}`;
 const adminChatId = process.env.ADMIN_CHAT_ID?.trim() || null;
 const codex = process.env.CODEX_API_KEY ? new Codex(process.env.CODEX_API_KEY) : null;
 const defaultNetworkId = Number(process.env.CODEX_DEFAULT_NETWORK_ID || 1);
-const tokenInfoUrl = "https://marketplace.dexscreener.com/product/token-info";
-const tokenInfoOrderUrl = "https://marketplace.dexscreener.com/product/token-info/order";
 const welcomeMessage =
   "👋 Welcome to the Multi-service Bot!\n\n" +
   "We're thrilled to help you skyrocket your token's visibility and performance across top platforms!\n\n" +
@@ -52,10 +65,13 @@ const welcomeMessage =
   "🎯 DexScreener — Boost trending status, visibility, and trading volume\n" +
   "🎯 Pump.fun — Supercharge your Solana token with tailored boosts\n\n" +
   "💡 Whether you're launching or scaling, we've got the tools to make your project stand out.\n\n" +
+  "💳 Wallet linking is optional. Place an order and pay by sending the exact quoted amount to its payment address.\n" +
+  "🔐 If you link a wallet, sign-in uses a message signature only. We never ask for private keys or seed phrases.\n\n" +
   "👇 Choose a service below to get started:";
 const histories = new Map();
 const maxHistoryItems = 12;
 let offset = 0;
+let httpServer;
 
 function logError(context, error) {
   const message = error instanceof Error ? error.message : String(error);
@@ -249,6 +265,55 @@ function activeOrdersMessage(chatId) {
   );
 }
 
+function walletLoginOrigin() {
+  const configuredUrl = process.env.APP_PUBLIC_URL?.trim();
+  const devDomain =
+    process.env.NODE_ENV === "production" ? null : process.env.REPLIT_DEV_DOMAIN?.trim();
+  const raw = configuredUrl || (devDomain ? `https://${devDomain}` : "");
+  if (!raw) return null;
+
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "https:" && parsed.hostname !== "localhost") return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+async function sendWalletLoginLink(chatId, user) {
+  const origin = walletLoginOrigin();
+  if (!origin) {
+    await sendMessage(
+      chatId,
+      "Wallet sign-in is not configured. The app owner must set APP_PUBLIC_URL to the app's HTTPS address.",
+    );
+    await notifyAdmin("Wallet sign-in link could not be created because APP_PUBLIC_URL is not configured.");
+    return;
+  }
+  if (!user?.id) {
+    await sendMessage(chatId, "I couldn't identify your Telegram account. Open a private chat with the bot and try again.");
+    return;
+  }
+
+  const token = createWalletLoginLink({
+    chatId,
+    userId: user.id,
+    userLabel: userLabel({ from: user, chat: { id: chatId } }),
+  });
+  const url = new URL("/wallet-login", origin);
+  url.searchParams.set("link", token);
+  await sendMessage(
+    chatId,
+    "Connect a compatible Solana wallet to verify ownership and sign in. Your wallet app will show a login message only—no transaction or spending approval. Never enter a seed phrase or private key.",
+    {
+      reply_markup: {
+        inline_keyboard: [[{ text: "🔐 Connect Solana wallet", url: url.toString() }]],
+      },
+    },
+  );
+}
+
 async function startOrder(query, packageId) {
   const product = packages[packageId];
   const chatId = query.message.chat.id;
@@ -418,6 +483,14 @@ async function handleText(message) {
   const normalized = text.trim();
   if (!normalized) return;
 
+  if (looksLikeWalletSecretMessage(normalized)) {
+    await sendMessage(
+      chatId,
+      "Never send a wallet private key, seed phrase, or recovery phrase here. This bot will never ask for one. To pay, place an order and send only the exact quoted payment to its order address. If you already shared a wallet secret, treat that wallet as compromised and move its funds using trusted wallet software.",
+    );
+    return;
+  }
+
   if (normalized === "/start") {
     await sendMessage(chatId, welcomeMessage, {
       reply_markup: getMainMenu(),
@@ -433,11 +506,41 @@ async function handleText(message) {
       chatId,
       "Choose a service from /start to see USD pricing. Orders require a token address, token confirmation, and an on-chain payment check.\n\n" +
         "Commands:\n" +
+        "• /connect optionally links a Solana wallet using a message signature\n" +
+        "• /wallet shows your linked public address\n" +
         "• /orders shows your recent orders\n" +
         "• /pay repeats payment instructions for your active order\n" +
         "• /cancel cancels your active unpaid order\n" +
+        "• /logout unlinks your wallet\n" +
         "• /reset clears AI conversation history",
     );
+    return;
+  }
+
+  if (normalized === "/connect") {
+    await sendWalletLoginLink(chatId, message.from);
+    return;
+  }
+
+  if (normalized === "/wallet") {
+    const linkedWallet = getWalletForUser(message.from?.id);
+    if (linkedWallet) {
+      await sendMessage(
+        chatId,
+        `Connected Solana wallet:\n${linkedWallet.walletAddress}\n\nThis connection verifies ownership only. It does not authorize payments or transactions.`,
+        { reply_markup: { inline_keyboard: [[{ text: "🔄 Change wallet", callback_data: "auth:connect" }]] } },
+      );
+    } else {
+      await sendMessage(chatId, "No wallet is linked yet.", {
+        reply_markup: { inline_keyboard: [[{ text: "🔐 Connect wallet", callback_data: "auth:connect" }]] },
+      });
+    }
+    return;
+  }
+
+  if (normalized === "/logout") {
+    const unlinked = await unlinkWalletFromUser(message.from?.id);
+    await sendMessage(chatId, unlinked ? "Wallet unlinked from your Telegram account." : "You don't have a linked wallet.");
     return;
   }
 
@@ -459,7 +562,7 @@ async function handleText(message) {
     return;
   }
 
-  if (normalized === "/pay" || normalized === "/payment" || normalized === "/wallet") {
+  if (normalized === "/pay" || normalized === "/payment") {
     const order = getActiveOrder(chatId);
     if (order?.status === "awaiting_tx" && order.quote) {
       await sendMessage(chatId, paymentMessage(order), {
@@ -470,6 +573,9 @@ async function handleText(message) {
           ],
         },
       });
+      if (!isAdminChat(chatId)) {
+        await notifyAdmin(`Payment instructions requested\n${order.userLabel}\nOrder ${order.id}: ${order.packageTitle}`);
+      }
     } else {
       await sendMessage(chatId, "Payment addresses are shown only inside an order-specific verified payment request. Choose a service from /start to begin.");
     }
@@ -536,6 +642,10 @@ async function handleCallbackQuery(query) {
 
   if (data === "menu:main") {
     await sendMessage(chatId, welcomeMessage, { reply_markup: getMainMenu() });
+    return;
+  }
+  if (data === "auth:connect") {
+    await sendWalletLoginLink(chatId, query.from);
     return;
   }
   if (data.startsWith("menu:")) {
@@ -646,6 +756,178 @@ async function handleCallbackQuery(query) {
   }
 }
 
+function sendJson(response, statusCode, payload) {
+  response.writeHead(statusCode, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+  });
+  response.end(JSON.stringify(payload));
+}
+
+async function readJsonBody(request) {
+  const chunks = [];
+  let byteCount = 0;
+  for await (const chunk of request) {
+    byteCount += chunk.length;
+    if (byteCount > 8192) {
+      const error = new Error("Request body is too large.");
+      error.statusCode = 413;
+      throw error;
+    }
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new Error("Invalid JSON request.");
+  }
+}
+
+function requestHasSameOrigin(request) {
+  const origin = request.headers.origin;
+  const forwardedHost = request.headers["x-forwarded-host"];
+  const expectedHost = String(forwardedHost || request.headers.host || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  if (!origin || !expectedHost) return false;
+  try {
+    const parsed = new URL(origin);
+    return (
+      parsed.host.toLowerCase() === expectedHost &&
+      (parsed.protocol === "https:" || parsed.hostname === "localhost")
+    );
+  } catch {
+    return false;
+  }
+}
+
+function setPageSecurityHeaders(response) {
+  response.writeHead(200, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    "content-security-policy":
+      "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "permissions-policy": "camera=(), microphone=(), geolocation=()",
+  });
+}
+
+async function handleHttpRequest(request, response) {
+  const requestUrl = new URL(request.url || "/", "http://localhost");
+  const path = requestUrl.pathname;
+
+  if (request.method === "GET" && path === "/favicon.ico") {
+    response.writeHead(204, { "cache-control": "no-store" });
+    response.end();
+    return;
+  }
+
+  if (request.method === "GET" && ["/", "/wallet-login", "/wallet-login.html"].includes(path)) {
+    setPageSecurityHeaders(response);
+    response.end(await readFile(new URL("./public/wallet-login.html", import.meta.url)));
+    return;
+  }
+  if (request.method === "GET" && path === "/wallet-login.css") {
+    response.writeHead(200, {
+      "content-type": "text/css; charset=utf-8",
+      "cache-control": "no-store",
+      "content-security-policy": "default-src 'none'; style-src 'self'",
+      "x-content-type-options": "nosniff",
+    });
+    response.end(await readFile(new URL("./public/wallet-login.css", import.meta.url)));
+    return;
+  }
+  if (request.method === "GET" && path === "/wallet-login.js") {
+    response.writeHead(200, {
+      "content-type": "text/javascript; charset=utf-8",
+      "cache-control": "no-store",
+      "content-security-policy": "default-src 'none'",
+      "x-content-type-options": "nosniff",
+    });
+    response.end(await readFile(new URL("./public/wallet-login.js", import.meta.url)));
+    return;
+  }
+
+  if (request.method === "POST" && ["/api/wallet/challenge", "/api/wallet/verify"].includes(path)) {
+    if (!requestHasSameOrigin(request)) {
+      sendJson(response, 403, { error: "This request must come from the sign-in page." });
+      return;
+    }
+    const body = await readJsonBody(request);
+    if (path === "/api/wallet/challenge") {
+      const challenge = issueWalletChallenge({
+        linkToken: body.linkToken,
+        publicKey: body.publicKey,
+        origin: request.headers.origin,
+      });
+      sendJson(response, 200, challenge);
+      return;
+    }
+
+    const identity = verifyWalletChallenge(body);
+    try {
+      await linkWalletToUser({
+        userId: identity.userId,
+        chatId: identity.chatId,
+        userLabel: identity.userLabel,
+        walletAddress: identity.walletAddress,
+      });
+    } catch (error) {
+      sendJson(response, 409, { error: error.message });
+      return;
+    }
+
+    try {
+      await telegram("sendMessage", {
+        chat_id: identity.chatId,
+        text:
+          `Wallet linked to your Telegram account:\n${identity.walletAddress}\n\n` +
+          "This proves wallet ownership only. It does not authorize or initiate payments or transactions.",
+        reply_markup: getMainMenu(),
+        disable_web_page_preview: true,
+      });
+    } catch (error) {
+      logError("Wallet link notification", error);
+    }
+    sendJson(response, 200, { ok: true });
+    return;
+  }
+
+  response.writeHead(404, {
+    "content-type": "text/plain; charset=utf-8",
+    "x-content-type-options": "nosniff",
+  });
+  response.end("Not found");
+}
+
+async function startWebServer() {
+  const port = Number(process.env.PORT || 5000);
+  httpServer = createServer((request, response) => {
+    handleHttpRequest(request, response).catch((error) => {
+      logError("Web request", error);
+      if (!response.headersSent) {
+        sendJson(response, error.statusCode || 400, { error: error.message || "Request failed." });
+      } else {
+        response.destroy();
+      }
+    });
+  });
+
+  await new Promise((resolve, reject) => {
+    httpServer.once("error", reject);
+    httpServer.listen(port, "0.0.0.0", () => {
+      httpServer.off("error", reject);
+      console.log(`Wallet sign-in page listening on port ${port}`);
+      resolve();
+    });
+  });
+}
+
 function isAdminChat(chatId) {
   return Boolean(adminChatId && String(chatId) === adminChatId);
 }
@@ -668,7 +950,6 @@ async function poll() {
         }
         const query = update.callback_query;
         if (!query || query.from?.is_bot) continue;
-        if (await handleCallbackAction(query)) continue;
         await handleCallbackQuery(query);
       }
     } catch (error) {
@@ -679,16 +960,27 @@ async function poll() {
 }
 
 async function main() {
+  await Promise.all([loadOrderStore(), loadWalletUsers()]);
+  await startWebServer();
   await telegram("deleteWebhook", { drop_pending_updates: false });
   const bot = await telegram("getMe");
   console.log(`Telegram bot connected: @${bot.username}`);
   console.log(`Admin notifications: ${adminChatId ? "enabled" : "disabled"}`);
-  console.log("Listening for messages...");
+  console.log("Listening for Telegram messages and wallet sign-in...");
   await poll();
 }
 
-process.on("SIGTERM", () => process.exit(0));
-process.on("SIGINT", () => process.exit(0));
+function shutdown() {
+  if (httpServer?.listening) {
+    httpServer.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1500).unref();
+  } else {
+    process.exit(0);
+  }
+}
+
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
 
 main().catch((error) => {
   logError("Startup", error);

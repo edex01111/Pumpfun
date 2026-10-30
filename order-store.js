@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, fileURLToPath } from "node:url";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const storePath = fileURLToPath(new URL("./.data/orders.json", import.meta.url));
 

@@ -1,10 +1,10 @@
 ---
 name: Crypto payment display
-description: Boundary for wallet-address payment options in the Telegram bot
+description: Verification requirements for crypto payments in the Telegram bot
 ---
 
-Configured crypto wallet addresses are currently informational only. They must not be treated as proof of payment or used to grant paid access without an explicit verification design.
+Mark an order paid only after verifying the chain, asset contract or mint, destination, required amount, quote time window, confirmation/finality threshold, and transaction uniqueness against that order's stored quote. A displayed address or user-submitted transaction claim is never proof by itself.
 
-**Why:** A wallet address alone does not identify a product price, network, transaction, payer, or entitlement.
+**Why:** On-chain transfers and submitted transaction references are untrusted inputs; weak checks can misattribute payment, accept underpayment, or replay one transfer across orders.
 
-**How to apply:** Keep payment commands display-only until the user defines the product, accepted networks/tokens, pricing, confirmation depth, transaction verification source, and access-granting rules.
+**How to apply:** Create an expiring quote for each order, fail closed when RPC checks fail, and keep fulfillment separate from payment verification unless an explicit fulfillment system is defined.

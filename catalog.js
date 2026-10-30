@@ -49,6 +49,7 @@ const mainMenu = {
       { text: "📕 Active Orders", callback_data: "menu:orders" },
       { text: "🧑‍🤝‍🧑 Referral", callback_data: "menu:referral" },
     ],
+    [{ text: "🔐 Link Wallet (Optional)", callback_data: "auth:connect" }],
     [
       { text: "🪙 Token Info — from $299", url: "https://marketplace.dexscreener.com/product/token-info/order" },
     ],
