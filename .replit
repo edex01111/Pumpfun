@@ -47,3 +47,7 @@ outputType = "webview"
 
 [userenv.shared]
 ADMIN_CHAT_ID = "8136245720"
+
+[[ports]]
+localPort = 5000
+externalPort = 80
