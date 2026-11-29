@@ -103,6 +103,20 @@ export function getPaymentMethodsKeyboard() {
   };
 }
 
+export function getPaymentInstructionKeyboard(order) {
+  const network = paymentNetworks[order.quote.networkKey];
+  const address = order.quote.recipient || network?.recipient;
+  if (!network || !address) throw new Error("Payment address configuration is missing.");
+
+  return {
+    inline_keyboard: [
+      [{ text: `📋 Copy ${network.label} address`, copy_text: { text: address } }],
+      [{ text: "🔄 Refresh quote", callback_data: `quote:refresh:${order.id}` }],
+      [{ text: "✖ Cancel order", callback_data: "order:cancel" }],
+    ],
+  };
+}
+
 export function decimalToUnits(value, decimals) {
   const raw = String(value);
   if (!/^\d+(\.\d+)?$/.test(raw)) throw new Error("Invalid decimal amount.");
