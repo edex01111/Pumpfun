@@ -51,3 +51,7 @@ ADMIN_CHAT_ID = "8136245720"
 [[ports]]
 localPort = 5000
 externalPort = 80
+
+[deployment]
+deploymentTarget = "vm"
+run = ["npm", "start"]
